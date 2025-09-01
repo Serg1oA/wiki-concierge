@@ -1,0 +1,5 @@
+Flask
+google-generativeai
+Werkzeug
+gunicorn
+python-dotenv
