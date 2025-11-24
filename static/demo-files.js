@@ -1,4 +1,4 @@
-// Demo Files Manager for Wiki Concierge
+// Demo Files Manager for Wiki Concierge - Fixed timing issues
 class DemoFilesManager {
     constructor() {
         this.demoFiles = {
@@ -25,10 +25,13 @@ class DemoFilesManager {
         };
         
         this.loadedDemoFiles = new Set();
-        this.init();
+        // Don't initialize immediately - wait for WikiConcierge
     }
     
     async init() {
+        // Wait for WikiConcierge to be fully initialized
+        await this.waitForWikiConcierge();
+        
         // Add loading indicator to demo section
         const demoSection = document.querySelector('.demo-section');
         if (demoSection) {
@@ -57,15 +60,35 @@ class DemoFilesManager {
         }
     }
     
+    async waitForWikiConcierge() {
+        // Wait for WikiConcierge to initialize with exponential backoff
+        let attempts = 0;
+        const maxAttempts = 20;
+        
+        while (attempts < maxAttempts) {
+            if (window.wikiConcierge && window.wikiConcierge.db) {
+                console.log('WikiConcierge IndexedDB ready');
+                return;
+            }
+            
+            const delay = Math.min(100 * Math.pow(1.5, attempts), 2000);
+            await new Promise(resolve => setTimeout(resolve, delay));
+            attempts++;
+        }
+        
+        console.error('WikiConcierge failed to initialize within timeout');
+        throw new Error('WikiConcierge initialization timeout');
+    }
+    
     async loadDemoFilesToIndexedDB() {
-        // console.log('Loading demo files to IndexedDB...');
+        console.log('Loading demo files to IndexedDB...');
         
         for (const [demoId, fileInfo] of Object.entries(this.demoFiles)) {
             try {
                 // Check if demo file is already loaded
                 const existingFile = await this.getFileFromIndexedDB(demoId);
                 if (existingFile) {
-                    // console.log(`Demo file ${fileInfo.name} already loaded`);
+                    console.log(`Demo file ${fileInfo.name} already loaded`);
                     this.loadedDemoFiles.add(demoId);
                     continue;
                 }
@@ -82,7 +105,7 @@ class DemoFilesManager {
                 if (content) {
                     await this.saveFileToIndexedDB(demoId, fileInfo.name, content);
                     this.loadedDemoFiles.add(demoId);
-                    // console.log(`Demo file ${fileInfo.name} loaded successfully`);
+                    console.log(`Demo file ${fileInfo.name} loaded successfully`);
                     
                     // Restore normal state
                     if (demoElement) {
@@ -113,8 +136,7 @@ class DemoFilesManager {
             if (fileType === 'txt' || fileType === 'md') {
                 content = await response.text();
             } else {
-                // For PDF and DOCX, we'll use the actual content from the files
-                // Since these are demo files, we'll provide the real content directly
+                // For PDF and DOCX, use embedded content
                 const actualContent = {
                     'pdf': `Demo-Inc. Official Company Holiday Schedule 2026
 This document outlines the official paid company holidays for all full-time Demo-Inc. employees in the calendar year 2026. We believe in providing our team with time to rest, recharge, and spend time with loved ones.
@@ -313,16 +335,14 @@ Additional Resources:
     }
     
     addDemoFileToSelection(demoId, fileName) {
-        // Add to the main WikiConcierge selected files
         if (window.wikiConcierge) {
             const newFile = {
                 id: demoId,
                 name: fileName,
                 type: 'demo',
-                size: null // Demo files don't have size info
+                size: null
             };
             
-            // Check if file is already selected
             const existingIndex = window.wikiConcierge.selectedFiles.findIndex(f => f.id === demoId);
             if (existingIndex === -1) {
                 window.wikiConcierge.selectedFiles.push(newFile);
@@ -338,7 +358,6 @@ Additional Resources:
         }
     }
     
-    // IndexedDB methods (reusing from main WikiConcierge class)
     async saveFileToIndexedDB(fileId, fileName, content) {
         return new Promise((resolve, reject) => {
             if (!window.wikiConcierge || !window.wikiConcierge.db) {
@@ -346,27 +365,32 @@ Additional Resources:
                 return;
             }
             
-            const transaction = window.wikiConcierge.db.transaction(['documents'], 'readwrite');
-            const objectStore = transaction.objectStore('documents');
-            
-            const fileData = {
-                id: fileId,
-                name: fileName,
-                content: content,
-                timestamp: Date.now()
-            };
-            
-            const request = objectStore.put(fileData);
-            
-            request.onsuccess = () => {
-                // console.log(`Demo file ${fileName} saved to IndexedDB`);
-                resolve();
-            };
-            
-            request.onerror = () => {
-                console.error('Error saving demo file to IndexedDB:', request.error);
-                reject(request.error);
-            };
+            try {
+                const transaction = window.wikiConcierge.db.transaction(['documents'], 'readwrite');
+                const objectStore = transaction.objectStore('documents');
+                
+                const fileData = {
+                    id: fileId,
+                    name: fileName,
+                    content: content,
+                    timestamp: Date.now()
+                };
+                
+                const request = objectStore.put(fileData);
+                
+                request.onsuccess = () => {
+                    console.log(`Demo file ${fileName} saved to IndexedDB`);
+                    resolve();
+                };
+                
+                request.onerror = () => {
+                    console.error('Error saving demo file to IndexedDB:', request.error);
+                    reject(request.error);
+                };
+            } catch (error) {
+                console.error('Transaction error:', error);
+                reject(error);
+            }
         });
     }
     
@@ -377,17 +401,22 @@ Additional Resources:
                 return;
             }
             
-            const transaction = window.wikiConcierge.db.transaction(['documents'], 'readonly');
-            const objectStore = transaction.objectStore('documents');
-            const request = objectStore.get(fileId);
-            
-            request.onsuccess = () => {
-                resolve(request.result);
-            };
-            
-            request.onerror = () => {
-                reject(request.error);
-            };
+            try {
+                const transaction = window.wikiConcierge.db.transaction(['documents'], 'readonly');
+                const objectStore = transaction.objectStore('documents');
+                const request = objectStore.get(fileId);
+                
+                request.onsuccess = () => {
+                    resolve(request.result);
+                };
+                
+                request.onerror = () => {
+                    reject(request.error);
+                };
+            } catch (error) {
+                console.error('Transaction error:', error);
+                reject(error);
+            }
         });
     }
 }
@@ -396,8 +425,13 @@ Additional Resources:
 let demoFilesManager;
 
 document.addEventListener('DOMContentLoaded', () => {
-    // Wait for WikiConcierge to initialize first
-    setTimeout(() => {
-        demoFilesManager = new DemoFilesManager();
-    }, 100);
+    // Wait longer for WikiConcierge to fully initialize
+    setTimeout(async () => {
+        try {
+            demoFilesManager = new DemoFilesManager();
+            await demoFilesManager.init();
+        } catch (error) {
+            console.error('Failed to initialize demo files:', error);
+        }
+    }, 500); // Increased delay to ensure WikiConcierge is ready
 });

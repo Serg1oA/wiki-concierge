@@ -1,4 +1,4 @@
-// Wiki Concierge - Company Wiki Chatbot with IndexedDB and Real AI Integration
+// Wiki Concierge - Fixed version with better error handling
 class WikiConcierge {
     constructor() {
         this.selectedFiles = [];
@@ -16,9 +16,26 @@ class WikiConcierge {
             this.setupEventListeners();
             this.updateWelcomeTime();
             this.updateUI();
+            
+            // Test backend connection
+            this.testBackendConnection();
         } catch (error) {
-            // console.error('Failed to initialize Wiki Concierge:', error);
+            console.error('Failed to initialize Wiki Concierge:', error);
             this.showError('Failed to initialize the application. Please refresh the page.');
+        }
+    }
+    
+    async testBackendConnection() {
+        try {
+            const response = await fetch(`${this.API_BASE_URL}/health`);
+            const data = await response.json();
+            console.log('Backend health check:', data);
+            
+            if (!data.gemini_configured) {
+                console.warn('Warning: Gemini API key not configured on backend');
+            }
+        } catch (error) {
+            console.error('Backend connection test failed:', error);
         }
     }
     
@@ -34,18 +51,17 @@ class WikiConcierge {
             
             request.onsuccess = () => {
                 this.db = request.result;
-                // console.log('IndexedDB opened successfully');
+                console.log('IndexedDB opened successfully');
                 resolve();
             };
             
             request.onupgradeneeded = (event) => {
                 const db = event.target.result;
                 
-                // Create documents object store if it doesn't exist
                 if (!db.objectStoreNames.contains('documents')) {
                     const objectStore = db.createObjectStore('documents', { keyPath: 'id' });
                     objectStore.createIndex('name', 'name', { unique: false });
-                    // console.log('Documents object store created');
+                    console.log('Documents object store created');
                 }
             };
         });
@@ -66,7 +82,7 @@ class WikiConcierge {
             const request = objectStore.put(fileData);
             
             request.onsuccess = () => {
-                // console.log(`File ${fileName} saved to IndexedDB`);
+                console.log(`File ${fileName} saved to IndexedDB`);
                 resolve();
             };
             
@@ -116,7 +132,7 @@ class WikiConcierge {
             const request = objectStore.delete(fileId);
             
             request.onsuccess = () => {
-                // console.log(`File ${fileId} removed from IndexedDB`);
+                console.log(`File ${fileId} removed from IndexedDB`);
                 resolve();
             };
             
@@ -127,7 +143,6 @@ class WikiConcierge {
     }
     
     setupEventListeners() {
-        // File upload
         const uploadZone = document.getElementById('upload-zone');
         const fileInput = document.getElementById('file-input');
         
@@ -137,10 +152,6 @@ class WikiConcierge {
         uploadZone.addEventListener('drop', this.handleDrop.bind(this));
         fileInput.addEventListener('change', this.handleFileSelect.bind(this));
         
-        // Demo files - functionality handled by DemoFilesManager
-        // Event listeners are set up in demo-files.js
-        
-        // Chat input
         const messageInput = document.getElementById('message-input');
         const sendButton = document.getElementById('send-button');
         
@@ -154,7 +165,6 @@ class WikiConcierge {
         sendButton.addEventListener('click', () => this.sendMessage());
     }
     
-    // File handling methods
     handleDragOver(e) {
         e.preventDefault();
         document.getElementById('upload-zone').classList.add('drag-over');
@@ -175,16 +185,14 @@ class WikiConcierge {
     handleFileSelect(e) {
         const files = Array.from(e.target.files);
         this.processFiles(files);
-        // Clear the input to allow re-uploading the same file
         e.target.value = '';
     }
     
     async processFiles(files) {
         const validExtensions = ['txt', 'md', 'pdf', 'docx'];
-        const maxSize = 10 * 1024 * 1024; // 10MB per file
-        const maxTotalSize = 10 * 1024 * 1024; // 10MB total
+        const maxSize = 10 * 1024 * 1024;
+        const maxTotalSize = 10 * 1024 * 1024;
         
-        // Calculate total size of new files
         const totalNewSize = files.reduce((sum, file) => sum + file.size, 0);
         const currentTotalSize = this.selectedFiles.reduce((sum, file) => sum + (file.size || 0), 0);
         
@@ -193,57 +201,50 @@ class WikiConcierge {
             return;
         }
         
-        // Show loading state
         const uploadZone = document.getElementById('upload-zone');
         uploadZone.classList.add('processing');
         
         try {
             for (const file of files) {
-            try {
-                // Validate file
-                const extension = file.name.split('.').pop().toLowerCase();
-                if (!validExtensions.includes(extension)) {
-                    this.showError(`File ${file.name} has unsupported format. Please use: ${validExtensions.join(', ')}`);
-                    continue;
+                try {
+                    const extension = file.name.split('.').pop().toLowerCase();
+                    if (!validExtensions.includes(extension)) {
+                        this.showError(`File ${file.name} has unsupported format. Please use: ${validExtensions.join(', ')}`);
+                        continue;
+                    }
+                    
+                    if (file.size > maxSize) {
+                        this.showError(`File ${file.name} is too large. Maximum size is 10MB.`);
+                        continue;
+                    }
+                    
+                    const content = await this.readFileContent(file);
+                    if (!content || content.trim().length === 0) {
+                        this.showError(`File ${file.name} appears to be empty or could not be read.`);
+                        continue;
+                    }
+                    
+                    const fileId = `uploaded-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+                    
+                    await this.saveFileToIndexedDB(fileId, file.name, content);
+                    
+                    const newFile = {
+                        id: fileId,
+                        name: file.name,
+                        type: 'uploaded',
+                        size: file.size
+                    };
+                    
+                    this.selectedFiles.push(newFile);
+                    
+                } catch (error) {
+                    console.error(`Error processing file ${file.name}:`, error);
+                    this.showError(`Failed to process ${file.name}: ${error.message}`);
                 }
-                
-                if (file.size > maxSize) {
-                    this.showError(`File ${file.name} is too large. Maximum size is 10MB.`);
-                    continue;
-                }
-                
-                // Read file content
-                const content = await this.readFileContent(file);
-                if (!content || content.trim().length === 0) {
-                    this.showError(`File ${file.name} appears to be empty or could not be read.`);
-                    continue;
-                }
-                
-                // Generate unique file ID
-                const fileId = `uploaded-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-                
-                // Save to IndexedDB
-                await this.saveFileToIndexedDB(fileId, file.name, content);
-                
-                // Add to selected files
-                const newFile = {
-                    id: fileId,
-                    name: file.name,
-                    type: 'uploaded',
-                    size: file.size
-                };
-                
-                this.selectedFiles.push(newFile);
-                
-            } catch (error) {
-                console.error(`Error processing file ${file.name}:`, error);
-                this.showError(`Failed to process ${file.name}. Please try again.`);
             }
-        }
-        
-        this.updateUI();
+            
+            this.updateUI();
         } finally {
-            // Remove loading state
             uploadZone.classList.remove('processing');
         }
     }
@@ -257,7 +258,6 @@ class WikiConcierge {
             } else if (fileName.endsWith('.docx')) {
                 return await this.extractDOCXText(file);
             } else {
-                // For TXT and MD files, read as text
                 return new Promise((resolve, reject) => {
                     const reader = new FileReader();
                     
@@ -280,7 +280,6 @@ class WikiConcierge {
     
     async extractPDFText(file) {
         try {
-            // Check if PDF.js is available
             if (typeof pdfjsLib === 'undefined') {
                 throw new Error('PDF.js library not loaded');
             }
@@ -291,7 +290,6 @@ class WikiConcierge {
             let text = '';
             const numPages = pdf.numPages;
             
-            // Extract text from each page
             for (let i = 1; i <= numPages; i++) {
                 try {
                     const page = await pdf.getPage(i);
@@ -300,7 +298,6 @@ class WikiConcierge {
                     text += pageText + '\n';
                 } catch (pageError) {
                     console.warn(`Error extracting text from page ${i}:`, pageError);
-                    // Continue with other pages
                 }
             }
             
@@ -322,7 +319,6 @@ class WikiConcierge {
     
     async extractDOCXText(file) {
         try {
-            // Check if mammoth is available
             if (typeof mammoth === 'undefined') {
                 throw new Error('mammoth.js library not loaded');
             }
@@ -334,7 +330,6 @@ class WikiConcierge {
                 throw new Error('No text content found in DOCX file');
             }
             
-            // Log any conversion messages (warnings about unsupported elements)
             if (result.messages && result.messages.length > 0) {
                 console.warn('DOCX conversion messages:', result.messages);
             }
@@ -351,16 +346,13 @@ class WikiConcierge {
     
     async removeFile(fileId) {
         try {
-            // Remove from IndexedDB (only for uploaded files, not demo files)
             const file = this.selectedFiles.find(f => f.id === fileId);
             if (file && file.type === 'uploaded') {
                 await this.removeFileFromIndexedDB(fileId);
             }
             
-            // Remove from selected files
             this.selectedFiles = this.selectedFiles.filter(f => f.id !== fileId);
             
-            // Update demo file selection state
             if (file && file.type === 'demo') {
                 const demoFileElement = document.querySelector(`[data-id="${fileId}"]`);
                 if (demoFileElement) {
@@ -375,7 +367,6 @@ class WikiConcierge {
         }
     }
     
-    // UI update methods
     updateUI() {
         this.updateSelectedFiles();
         this.updateFileContext();
@@ -472,7 +463,7 @@ class WikiConcierge {
         
         welcomeMessage.textContent = hasFiles 
             ? `Hello! I'm ready to help you find information from your ${this.selectedFiles.length} uploaded document${this.selectedFiles.length > 1 ? 's' : ''}. Ask me anything about your company policies and procedures.`
-                            : "Hello! I'm Wiki Concierge, your AI assistant for company documentation. Please upload files (TXT, MD, PDF, DOCX) to get started.";
+            : "Hello! I'm Wiki Concierge, your AI assistant for company documentation. Please upload files (TXT, MD, PDF, DOCX) to get started.";
     }
     
     updateWelcomeTime() {
@@ -480,7 +471,6 @@ class WikiConcierge {
         welcomeTime.textContent = this.formatTime(new Date());
     }
     
-    // Chat methods
     async sendMessage() {
         const messageInput = document.getElementById('message-input');
         const message = messageInput.value.trim();
@@ -488,25 +478,38 @@ class WikiConcierge {
         if (!message || this.isTyping || this.selectedFiles.length === 0) return;
         
         try {
-            // Add user message
             this.addMessage('user', message);
             messageInput.value = '';
             
-            // Show typing indicator
             this.showTypingIndicator();
             
-            // Get context from IndexedDB
             const context = await this.buildContextFromFiles();
+            console.log('Context built, length:', context.length);
             
-            // Make API call
             const response = await this.callChatAPI(message, context);
+            console.log('API response received:', response);
             
-            // Add bot response
             this.addMessage('bot', response.answer, response.sources || []);
             
         } catch (error) {
             console.error('Error sending message:', error);
-            this.addMessage('bot', 'I apologize, but I encountered an error while processing your question. Please check your connection and try again.');
+            console.error('Error details:', {
+                name: error.name,
+                message: error.message,
+                stack: error.stack
+            });
+            
+            let errorMessage = 'I apologize, but I encountered an error while processing your question.';
+            
+            if (error.message.includes('Failed to fetch')) {
+                errorMessage += ' The server appears to be unreachable. Please check that the backend is running.';
+            } else if (error.message.includes('NetworkError')) {
+                errorMessage += ' There was a network error. Please check your connection.';
+            } else if (error.message) {
+                errorMessage += ` Error: ${error.message}`;
+            }
+            
+            this.addMessage('bot', errorMessage);
         } finally {
             this.hideTypingIndicator();
         }
@@ -517,10 +520,10 @@ class WikiConcierge {
             const allFiles = await this.getAllFilesFromIndexedDB();
             const selectedFileIds = this.selectedFiles.map(f => f.id);
             
-            // Filter files that are currently selected
             const relevantFiles = allFiles.filter(file => selectedFileIds.includes(file.id));
             
-            // Combine all file contents
+            console.log(`Building context from ${relevantFiles.length} files`);
+            
             const context = relevantFiles.map(file => 
                 `=== ${file.name} ===\n${file.content}\n\n`
             ).join('');
@@ -533,23 +536,48 @@ class WikiConcierge {
     }
     
     async callChatAPI(question, context) {
-        const response = await fetch(`${this.API_BASE_URL}/chat`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                question: question,
-                context: context
-            })
+        console.log('Calling chat API with:', {
+            question: question.substring(0, 50) + '...',
+            contextLength: context.length,
+            url: `${this.API_BASE_URL}/chat`
         });
         
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            throw new Error(errorData.error || `HTTP ${response.status}: ${response.statusText}`);
+        try {
+            const response = await fetch(`${this.API_BASE_URL}/chat`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    question: question,
+                    context: context
+                })
+            });
+            
+            console.log('Response status:', response.status, response.statusText);
+            
+            if (!response.ok) {
+                let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
+                try {
+                    const errorData = await response.json();
+                    console.error('Error response data:', errorData);
+                    if (errorData.error) {
+                        errorMessage = errorData.error;
+                    }
+                } catch (e) {
+                    console.error('Could not parse error response:', e);
+                }
+                throw new Error(errorMessage);
+            }
+            
+            const data = await response.json();
+            console.log('Parsed response data:', data);
+            return data;
+            
+        } catch (error) {
+            console.error('Fetch error:', error);
+            throw error;
         }
-        
-        return await response.json();
     }
     
     addMessage(type, content, sources = []) {
@@ -625,11 +653,9 @@ class WikiConcierge {
     }
     
     showError(message) {
-        // Create a temporary error message in the chat
         this.addMessage('bot', `⚠️ ${message}`);
     }
     
-    // Utility methods
     escapeHtml(unsafe) {
         return unsafe
             .replace(/&/g, "&amp;")
@@ -667,7 +693,6 @@ class WikiConcierge {
     }
 }
 
-// Global functions
 function scrollToChat() {
     const chatSection = document.getElementById('chat-section');
     if (chatSection) {
@@ -675,16 +700,13 @@ function scrollToChat() {
     }
 }
 
-// Initialize the app
 let wikiConcierge;
 
 document.addEventListener('DOMContentLoaded', () => {
     wikiConcierge = new WikiConcierge();
-    // Make it globally accessible for demo files manager
     window.wikiConcierge = wikiConcierge;
 });
 
-// Add smooth scrolling for all internal links
 document.addEventListener('click', (e) => {
     if (e.target.matches('a[href^="#"]')) {
         e.preventDefault();
@@ -695,9 +717,7 @@ document.addEventListener('click', (e) => {
     }
 });
 
-// Add keyboard shortcuts
 document.addEventListener('keydown', (e) => {
-    // Ctrl/Cmd + K to focus message input
     if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
         const messageInput = document.getElementById('message-input');
@@ -706,7 +726,6 @@ document.addEventListener('keydown', (e) => {
         }
     }
     
-    // Escape to clear input
     if (e.key === 'Escape') {
         const messageInput = document.getElementById('message-input');
         messageInput.value = '';
@@ -714,7 +733,6 @@ document.addEventListener('keydown', (e) => {
     }
 });
 
-// Enhanced error handling for network issues
 window.addEventListener('online', () => {
     console.log('Network connection restored');
 });
@@ -722,6 +740,6 @@ window.addEventListener('online', () => {
 window.addEventListener('offline', () => {
     console.log('Network connection lost');
     if (wikiConcierge) {
-    wikiConcierge.showError('Network connection lost. Please check your internet connection.');
+        wikiConcierge.showError('Network connection lost. Please check your internet connection.');
     }
 });

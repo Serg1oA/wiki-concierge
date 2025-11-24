@@ -1,7 +1,6 @@
 """
 WikiBot Flask App - AI-Powered Company Wiki Chatbot
-A complete web application with static file serving and Gemini API integration.
-Optimized for Render free tier deployment with lightweight text matching.
+Fixed version with better error handling and CORS support
 """
 
 import os
@@ -17,8 +16,11 @@ from dotenv import load_dotenv
 # Load environment variables from .env file
 load_dotenv()
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+# Configure logging with more detail
+logging.basicConfig(
+    level=logging.DEBUG,  # Changed to DEBUG for better error tracking
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
 logger = logging.getLogger(__name__)
 
 # Initialize Flask app with static folder configuration
@@ -26,28 +28,28 @@ app = Flask(__name__,
             static_folder='static',
             template_folder='templates')
 
-# No CORS needed since frontend and backend are served from same domain
+# Add CORS support for development
+from flask_cors import CORS
+CORS(app)
 
 # Configure Gemini API
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY')
 if not GEMINI_API_KEY:
     logger.error("GEMINI_API_KEY environment variable is not set!")
-    raise ValueError("GEMINI_API_KEY must be provided as an environment variable")
-
-genai.configure(api_key=GEMINI_API_KEY)
-
-# Initialize Gemini model (using Gemini 2.0 Flash)
-try:
-    model = genai.GenerativeModel('gemini-2.0-flash-exp')
-    logger.info("Gemini 2.0 Flash model initialized successfully")
-except Exception as e:
-    logger.error(f"Failed to initialize Gemini model: {e}")
-    raise
+    # Don't raise error immediately, allow health check to work
+    model = None
+else:
+    try:
+        genai.configure(api_key=GEMINI_API_KEY)
+        model = genai.GenerativeModel('gemini-2.0-flash-exp')
+        logger.info("Gemini 2.0 Flash model initialized successfully")
+    except Exception as e:
+        logger.error(f"Failed to initialize Gemini model: {e}")
+        model = None
 
 class LightweightTextMatcher:
     """
     Lightweight text matching using TF-IDF and simple similarity metrics.
-    Suitable for Render free tier with 256MB RAM.
     """
     
     def __init__(self):
@@ -57,9 +59,7 @@ class LightweightTextMatcher:
         
     def preprocess_text(self, text: str) -> List[str]:
         """Simple text preprocessing - lowercase and basic tokenization."""
-        # Remove special characters and convert to lowercase
         text = re.sub(r'[^\w\s]', ' ', text.lower())
-        # Split into words and filter out very short words
         words = [word for word in text.split() if len(word) > 2]
         return words
     
@@ -69,19 +69,16 @@ class LightweightTextMatcher:
         self.word_freq.clear()
         self.doc_vectors.clear()
         
-        # Count word frequencies across all documents
         for chunk in chunks:
             words = self.preprocess_text(chunk['combined'])
             unique_words = set(words)
             for word in unique_words:
                 self.word_freq[word] += 1
         
-        # Build document vectors
         for i, chunk in enumerate(chunks):
             words = self.preprocess_text(chunk['combined'])
             word_count = Counter(words)
             
-            # Calculate TF-IDF weights
             doc_vector = {}
             for word, count in word_count.items():
                 if self.word_freq[word] > 0:
@@ -96,7 +93,6 @@ class LightweightTextMatcher:
         if not doc_vector:
             return 0.0
         
-        # Create query vector
         query_count = Counter(query_words)
         query_vector = {}
         for word, count in query_count.items():
@@ -105,7 +101,6 @@ class LightweightTextMatcher:
                 idf = math.log(self.total_docs / self.word_freq[word])
                 query_vector[word] = tf * idf
         
-        # Calculate cosine similarity
         dot_product = 0.0
         query_norm = 0.0
         doc_norm = 0.0
@@ -128,20 +123,16 @@ class LightweightTextMatcher:
         if not chunks:
             return []
         
-        # Build index if not already built
         if not self.doc_vectors:
             self.build_index(chunks)
         
-        # Preprocess query
         query_words = self.preprocess_text(query)
         
-        # Calculate similarities
         similarities = []
         for i, chunk in enumerate(chunks):
             similarity = self.calculate_similarity(query_words, self.doc_vectors[i])
             similarities.append((i, similarity))
         
-        # Sort by similarity and return top-k
         similarities.sort(key=lambda x: x[1], reverse=True)
         
         relevant_chunks = []
@@ -152,21 +143,14 @@ class LightweightTextMatcher:
         
         return relevant_chunks
 
-# Initialize the lightweight text matcher
 text_matcher = LightweightTextMatcher()
 
 def chunk_text(text: str, chunk_size: int = 300, overlap: int = 30) -> List[str]:
-    """
-    Split text into overlapping chunks for better retrieval.
-    Smart chunking that tries to keep related content together.
-    """
-    # Special handling for holiday schedules - keep the entire holiday list together
+    """Split text into overlapping chunks for better retrieval."""
     if 'holiday' in text.lower() and any(month in text.lower() for month in ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
-        # For holiday documents, keep the entire content as one chunk to preserve the list
-        if len(text.split()) <= chunk_size * 2:  # Allow larger chunks for holiday info
+        if len(text.split()) <= chunk_size * 2:
             return [text]
     
-    # First, try to split by paragraphs to keep related content together
     paragraphs = text.split('\n\n')
     chunks = []
     
@@ -175,11 +159,9 @@ def chunk_text(text: str, chunk_size: int = 300, overlap: int = 30) -> List[str]
         if not paragraph:
             continue
             
-        # If paragraph is small enough, keep it as one chunk
         if len(paragraph.split()) <= chunk_size:
             chunks.append(paragraph)
         else:
-            # If paragraph is too large, split it by sentences
             sentences = paragraph.split('. ')
             current_chunk = ""
             
@@ -188,39 +170,31 @@ def chunk_text(text: str, chunk_size: int = 300, overlap: int = 30) -> List[str]
                 if not sentence:
                     continue
                     
-                # Add period back if it was removed by split
                 if not sentence.endswith('.') and not sentence.endswith('!') and not sentence.endswith('?'):
                     sentence += '.'
                 
-                # Check if adding this sentence would exceed chunk size
                 test_chunk = current_chunk + " " + sentence if current_chunk else sentence
                 if len(test_chunk.split()) <= chunk_size:
                     current_chunk = test_chunk
                 else:
-                    # Save current chunk and start new one
                     if current_chunk:
                         chunks.append(current_chunk.strip())
                     current_chunk = sentence
             
-            # Add the last chunk
             if current_chunk:
                 chunks.append(current_chunk.strip())
     
     return chunks
 
 def preprocess_context(context: str) -> List[Dict[str, str]]:
-    """
-    Parse context into document chunks with metadata.
-    """
+    """Parse context into document chunks with metadata."""
     chunks = []
     current_doc = None
     
     for line in context.split('\n'):
-        # Check for document headers
         if line.startswith('=== ') and line.endswith(' ==='):
             current_doc = line.strip('=== ')
         elif line.strip() and current_doc:
-            # Split document content into chunks
             doc_chunks = chunk_text(line.strip())
             for chunk in doc_chunks:
                 chunks.append({
@@ -232,21 +206,15 @@ def preprocess_context(context: str) -> List[Dict[str, str]]:
     return chunks
 
 def retrieve_relevant_chunks(question: str, chunks: List[Dict[str, str]], top_k: int = 5) -> List[Dict[str, str]]:
-    """
-    Use lightweight TF-IDF similarity to find the most relevant chunks.
-    Falls back to simple keyword matching if needed.
-    """
+    """Use lightweight TF-IDF similarity to find the most relevant chunks."""
     if not chunks:
         return []
     
     try:
-        # Use lightweight TF-IDF matching
         relevant_chunks = text_matcher.find_similar_chunks(question, chunks, top_k)
         
-        # Filter out chunks with very low similarity (more lenient for holiday questions)
         question_lower = question.lower()
         if any(word in question_lower for word in ['holiday', 'holidays', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
-            # Very lenient threshold for holiday questions to ensure we capture holiday info
             relevant_chunks = [chunk for chunk in relevant_chunks if chunk['similarity'] > 0.0001]
         else:
             relevant_chunks = [chunk for chunk in relevant_chunks if chunk['similarity'] > 0.001]
@@ -259,7 +227,6 @@ def retrieve_relevant_chunks(question: str, chunks: List[Dict[str, str]], top_k:
     except Exception as e:
         logger.warning(f"TF-IDF search failed, falling back to keyword matching: {e}")
     
-    # Fallback to simple keyword matching
     question_words = set(question.lower().split())
     
     scored_chunks = []
@@ -267,14 +234,12 @@ def retrieve_relevant_chunks(question: str, chunks: List[Dict[str, str]], top_k:
         chunk_words = set(chunk['text'].lower().split())
         overlap = len(question_words.intersection(chunk_words))
         
-        # Bonus points for holiday-related content when asking about holidays
         if any(word in question.lower() for word in ['holiday', 'holidays', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
             if any(word in chunk['text'].lower() for word in ['holiday', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
-                overlap += 2  # Bonus points for holiday content
+                overlap += 2
         
         scored_chunks.append((chunk, overlap))
     
-    # Sort by overlap score and take top-k
     scored_chunks.sort(key=lambda x: x[1], reverse=True)
     
     relevant_chunks = []
@@ -286,15 +251,12 @@ def retrieve_relevant_chunks(question: str, chunks: List[Dict[str, str]], top_k:
     return relevant_chunks
 
 def create_rag_prompt(question: str, relevant_chunks: List[Dict[str, str]]) -> str:
-    """
-    Create a RAG prompt with only the most relevant document passages.
-    """
+    """Create a RAG prompt with only the most relevant document passages."""
     context_text = "\n\n".join([
         f"**{chunk['source']}**:\n{chunk['text']}"
         for chunk in relevant_chunks
     ])
     
-    # Special prompt for holiday questions to ensure specific dates are extracted
     if any(word in question.lower() for word in ['holiday', 'holidays', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
         prompt = f"""Answer the question using ONLY the information provided below. For holiday questions, provide the specific dates and details mentioned in the documents.
 
@@ -331,103 +293,108 @@ def health_check():
     """Simple health check endpoint."""
     return jsonify({
         'status': 'healthy',
-        'service': 'Wiki Concierge Backend (Lightweight)',
+        'service': 'Wiki Concierge Backend',
         'gemini_configured': bool(GEMINI_API_KEY),
-        'text_matcher': 'TF-IDF',
-        'optimized_for': 'Render Free Tier (256MB RAM)'
+        'gemini_model_loaded': model is not None,
+        'text_matcher': 'TF-IDF'
     })
 
-@app.route('/chat', methods=['POST'])
+@app.route('/chat', methods=['POST', 'OPTIONS'])
 def chat():
-    """
-    Main chat endpoint that processes user questions with document context
-    and returns AI-generated responses using Gemini.
-    """
+    """Main chat endpoint that processes user questions."""
+    # Handle OPTIONS request for CORS preflight
+    if request.method == 'OPTIONS':
+        response = jsonify({'status': 'ok'})
+        response.headers.add('Access-Control-Allow-Origin', '*')
+        response.headers.add('Access-Control-Allow-Headers', 'Content-Type')
+        response.headers.add('Access-Control-Allow-Methods', 'POST')
+        return response
+    
     try:
+        logger.info("Received chat request")
+        
+        # Check if model is initialized
+        if model is None:
+            logger.error("Gemini model not initialized - API key missing or invalid")
+            return jsonify({
+                'error': 'AI model not initialized. Please check server configuration.'
+            }), 500
+        
         # Validate request
         if not request.is_json:
+            logger.error("Request is not JSON")
             return jsonify({'error': 'Request must be JSON'}), 400
         
         data = request.get_json()
+        logger.debug(f"Request data keys: {data.keys()}")
         
         # Extract and validate required fields
         question = data.get('question', '').strip()
         context = data.get('context', '').strip()
         
         if not question:
+            logger.error("No question provided")
             return jsonify({'error': 'Question is required'}), 400
         
         if not context:
+            logger.error("No context provided")
             return jsonify({
                 'error': 'No context provided. Please upload documents first.'
             }), 400
         
-        # Log request (without sensitive data)
-        logger.info(f"Processing chat request - Question length: {len(question)}, Context length: {len(context)}")
+        logger.info(f"Processing question: '{question[:50]}...' with context length: {len(context)}")
         
         # Preprocess context into chunks
         chunks = preprocess_context(context)
         logger.info(f"Preprocessed context into {len(chunks)} chunks")
         
         if not chunks:
+            logger.error("No readable content in context")
             return jsonify({
                 'error': 'No readable content found in uploaded documents.'
             }), 400
         
-        # Limit chunks for memory efficiency on free tier
+        # Limit chunks for memory efficiency
         if len(chunks) > 100:
-            logger.info(f"Limiting chunks from {len(chunks)} to 100 for memory efficiency")
+            logger.info(f"Limiting chunks from {len(chunks)} to 100")
             chunks = chunks[:100]
         
-        # Retrieve most relevant chunks using RAG (optimized for free tier)
-        # For holiday questions, get more chunks to ensure we capture the full holiday list
+        # Retrieve relevant chunks
         question_lower = question.lower()
-        if any(word in question_lower for word in ['holiday', 'holidays', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
-            top_k = 5  # More chunks for holiday questions
+        if any(word in question_lower for word in ['holiday', 'holidays', 'january', 'february', 'march']):
+            top_k = 5
         else:
-            top_k = 3  # Standard for other questions
+            top_k = 3
             
         relevant_chunks = retrieve_relevant_chunks(question, chunks, top_k=top_k)
         logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks")
         
-        # Debug: Log chunk details for holiday questions
-        if any(word in question.lower() for word in ['holiday', 'holidays', 'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']):
-            for i, chunk in enumerate(relevant_chunks):
-                logger.info(f"Holiday chunk {i+1}: source='{chunk['source']}', similarity={chunk.get('similarity', 'N/A')}, text_preview='{chunk['text'][:100]}...'")
+        if not relevant_chunks:
+            logger.warning("No relevant chunks found")
+            return jsonify({
+                'error': 'Could not find relevant information in the documents.'
+            }), 400
         
-        # Create RAG prompt with only relevant passages
+        # Create RAG prompt
         prompt = create_rag_prompt(question, relevant_chunks)
         
-        # Log prompt length for monitoring (rough token estimate: 1 token ≈ 4 characters)
         prompt_length = len(prompt)
         estimated_tokens = prompt_length // 4
-        logger.info(f"Prompt length: {prompt_length} chars, estimated tokens: {estimated_tokens}")
+        logger.info(f"Prompt length: {prompt_length} chars (~{estimated_tokens} tokens)")
         
-        # Safety check for free tier limits (roughly 32K tokens input limit)
-        if estimated_tokens > 30000:
-            logger.warning(f"Prompt may exceed free tier limits: {estimated_tokens} tokens")
-            # Reduce chunks further if needed
-            if len(relevant_chunks) > 2:
-                relevant_chunks = relevant_chunks[:2]
-                prompt = create_rag_prompt(question, relevant_chunks)
-                logger.info("Reduced chunks to 2 for token efficiency")
-        elif estimated_tokens > 20000:
-            logger.info(f"Prompt size: {estimated_tokens} tokens (within limits but large)")
-        
-        # Make API call to Gemini 2.0 Flash
+        # Make API call to Gemini
         try:
+            logger.info("Calling Gemini API...")
             response = model.generate_content(prompt)
             
-            # Extract the response text
             if response.text:
                 ai_response = response.text.strip()
+                logger.info(f"Got response from Gemini: {len(ai_response)} characters")
             else:
+                logger.warning("Empty response from Gemini")
                 ai_response = "I apologize, but I wasn't able to generate a response. Please try rephrasing your question."
             
-            # Extract sources from relevant chunks
             sources = list(set([chunk['source'] for chunk in relevant_chunks]))
-            
-            logger.info(f"Successfully generated response - Length: {len(ai_response)}, Sources: {len(sources)}")
             
             return jsonify({
                 'answer': ai_response,
@@ -438,13 +405,12 @@ def chat():
             })
             
         except Exception as gemini_error:
-            logger.error(f"Gemini API error: {gemini_error}")
+            logger.error(f"Gemini API error: {gemini_error}", exc_info=True)
             
-            # Handle specific Gemini API errors
             error_message = str(gemini_error)
             if 'quota' in error_message.lower():
                 return jsonify({
-                    'error': 'API quota exceeded. Please try again later.'
+                    'error': 'API quota exceeded. Please try again tomorrow.'
                 }), 429
             elif 'safety' in error_message.lower():
                 return jsonify({
@@ -452,13 +418,13 @@ def chat():
                 }), 400
             else:
                 return jsonify({
-                    'error': 'Unable to generate response. Please try again.'
+                    'error': f'AI service error: {error_message}'
                 }), 500
                 
     except Exception as e:
-        logger.error(f"Unexpected error in chat endpoint: {e}")
+        logger.error(f"Unexpected error in chat endpoint: {e}", exc_info=True)
         return jsonify({
-            'error': 'An unexpected error occurred. Please try again.'
+            'error': f'Server error: {str(e)}'
         }), 500
 
 @app.errorhandler(404)
@@ -473,12 +439,12 @@ def internal_error(error):
     return jsonify({'error': 'Internal server error'}), 500
 
 if __name__ == '__main__':
-    # Configuration for development and production
     port = int(os.getenv('PORT', 5000))
     debug = os.getenv('FLASK_ENV') == 'development'
     
     logger.info(f"Starting WikiBot backend on port {port}")
     logger.info(f"Debug mode: {debug}")
+    logger.info(f"Gemini API Key configured: {bool(GEMINI_API_KEY)}")
     
     app.run(
         host='0.0.0.0',
